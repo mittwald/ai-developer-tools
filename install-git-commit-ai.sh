@@ -91,6 +91,8 @@ MAX_ATTEMPTS=3
 TIMEOUT_SECONDS=30            # limit of the first attempt
 TIMEOUT_INCREASE_PERCENT=50   # growth of the limit after each timeout: 30s, 45s, 68s
 KILL_AFTER_SECONDS=2          # time for cmai to stop before it is killed
+BUSY_RETRIES=3                # more runs after a rate limit or a busy server
+BUSY_WAIT_SECONDS=2           # wait before the first of them, doubled each time: 2s, 4s, 8s
 KEYCHAIN_SECONDS=10           # limit for reading the API key from the system keychain
 
 # The installer writes the name of the keychain entry to this file when it
@@ -332,7 +334,32 @@ if [ -s "${KEYCHAIN_FILE}" ]; then
   fi
 fi
 
+# True if cmai failed because the API is rate limited (HTTP 429) or busy (HTTP
+# 502, 503 or 504). Another run can then succeed.
+api_busy() {
+  grep -Eq 'HTTP (429|502|503|504)([^0-9]|$)' "${ERR_FILE}" "${OUT_FILE}" 2>/dev/null
+}
+
+# Waits before cmai runs again. The status line counts the seconds down.
+# $1 = seconds.
+wait_busy() {
+  local frames=$(($1 * FRAMES_PER_SECOND))
+  local frame=0
+  local text
+  [ "${LIVE}" -eq 1 ] || printf 'API busy, trying again in %ss\n' "$1" >&2
+  while [ "${frame}" -lt "${frames}" ]; do
+    if [ "${LIVE}" -eq 1 ]; then
+      text="API busy, trying again in $(( (frames - frame + FRAMES_PER_SECOND - 1) / FRAMES_PER_SECOND ))s..."
+      draw "${text}" "${frame}" "$((frame * ${#text} / frames))"
+    fi
+    frame=$((frame + 1))
+    tick
+  done
+}
+
 attempts=0
+busy_retries=0
+busy_wait="${BUSY_WAIT_SECONDS}"
 exitcode=0
 while [ "${attempts}" -lt "${MAX_ATTEMPTS}" ]; do
   attempts=$((attempts + 1))
@@ -381,6 +408,14 @@ while [ "${attempts}" -lt "${MAX_ATTEMPTS}" ]; do
   child=''
 
   if [ "${timed_out}" -eq 0 ]; then
+    # A rate limit or a busy server does not use up an attempt.
+    if [ "${exitcode}" -ne 0 ] && [ "${busy_retries}" -lt "${BUSY_RETRIES}" ] && api_busy; then
+      busy_retries=$((busy_retries + 1))
+      attempts=$((attempts - 1))
+      wait_busy "${busy_wait}"
+      busy_wait=$((busy_wait * 2))
+      continue
+    fi
     break
   fi
   if [ "${attempts}" -ge "${MAX_ATTEMPTS}" ]; then
@@ -390,7 +425,12 @@ while [ "${attempts}" -lt "${MAX_ATTEMPTS}" ]; do
   TIMEOUT_SECONDS=$((TIMEOUT_SECONDS + (TIMEOUT_SECONDS * TIMEOUT_INCREASE_PERCENT + 99) / 100))
 done
 
-[ "${exitcode}" -eq 0 ] || fail "cmai failed (exit ${exitcode})" details
+if [ "${exitcode}" -ne 0 ]; then
+  if [ "${busy_retries}" -gt 0 ] && api_busy; then
+    fail "cmai failed (exit ${exitcode}), API still busy (retry ${busy_retries}/${BUSY_RETRIES})" details
+  fi
+  fail "cmai failed (exit ${exitcode})" details
+fi
 # jq for Windows ends lines with a carriage return.
 RESULT="$(tr -d '\r' < "${OUT_FILE}")"
 [ -n "${RESULT}" ] || fail "cmai returned an empty ${WHAT}" details

@@ -4,7 +4,8 @@
 # options that the installer, the hook and the git branch-ai command use and
 # makes no network request.
 # FAKE_CMAI_MODE selects what `--message-only` and `--branch-name-only` do: ok,
-# fail or hang. For a branch name, there are also the modes quoted (a name in
+# fail, busy or hang. busy fails with HTTP 429 as often as FAKE_CMAI_BUSY_RUNS
+# says, and then acts as ok; FAKE_CMAI_RUNS counts the runs. For a branch name, there are also the modes quoted (a name in
 # quotes after an empty line) and invalid (text that is no branch name).
 
 CONFIG_DIR="$HOME/.config/git-commit-ai"
@@ -91,7 +92,17 @@ if [ "$MESSAGE_ONLY" = false ] && [ "$BRANCH_NAME_ONLY" = false ]; then
     exit 1
 fi
 
-case "${FAKE_CMAI_MODE:-ok}" in
+mode="${FAKE_CMAI_MODE:-ok}"
+if [ "$mode" = busy ]; then
+    echo run >>"$FAKE_CMAI_RUNS"
+    if [ "$(wc -l <"$FAKE_CMAI_RUNS")" -le "${FAKE_CMAI_BUSY_RUNS:-1}" ]; then
+        echo "Error: API request failed (HTTP 429): Rate limit exceeded. Please try again in a moment." 1>&2
+        exit 1
+    fi
+    mode=ok
+fi
+
+case "$mode" in
 ok)
     if [ "$BRANCH_NAME_ONLY" = true ]; then
         echo "feat/generated-from-$BRANCH_SOURCE"

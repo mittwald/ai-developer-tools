@@ -158,8 +158,8 @@ mittwald AI generates a name from the staged changes, such as `fix/api-error-han
 ### Good to know
 
 - The hook and `git branch-ai` send the diff of your staged changes to mittwald AI. Do not stage secrets. With `--unstaged` or `--diff`, `git branch-ai` sends those changes instead.
-- The hook never blocks a commit. It tries up to 3 times, with time limits of 30, 45 and 68 seconds. If the generation fails, the hook prints the reason and your editor opens without a generated message.
-- `git branch-ai` has the same time limits. If the generation fails, it prints the reason and creates no branch. It also creates no branch if a branch of that name exists.
+- The hook never blocks a commit. It tries up to 3 times, with time limits of 30, 45 and 68 seconds. If the API is rate limited (HTTP 429) or busy (HTTP 502, 503 or 504), it waits 2, 4 and 8 seconds and runs cmai again, up to 3 more times. If the generation fails, the hook prints the reason and your editor opens without a generated message.
+- `git branch-ai` has the same time limits and retries. If the generation fails, it prints the reason and creates no branch. It also creates no branch if a branch of that name exists.
 - While you wait, the hook shows a status line such as `Reading between the hunks...`, and `git branch-ai` one such as `Naming things, the hard part...`. The bold, fully colored part of the line grows with the elapsed share of the time limit. When the message is ready, the line becomes `Reading between the hunks... Read it all.`. Set `NO_COLOR=1` for plain text.
 - Press `Ctrl-C` to stop the generation and the commit, or the generation of the branch name.
 

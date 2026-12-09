@@ -63,7 +63,7 @@ esac
 # Sandbox
 # ----------------------------------------------------------------------------
 unset MITTWALD_AI_API_KEY CMAI_API_KEY XDG_CONFIG_HOME GIT_DIR GIT_WORK_TREE GIT_CONFIG_GLOBAL \
-  EDITOR VISUAL NO_COLOR FAKE_CMAI_MODE FAKE_CMAI_HEARTBEAT
+  EDITOR VISUAL NO_COLOR FAKE_CMAI_MODE FAKE_CMAI_HEARTBEAT FAKE_CMAI_RUNS FAKE_CMAI_BUSY_RUNS
 
 SANDBOX="$(mktemp -d)"
 export HOME="${SANDBOX}/home"
@@ -397,6 +397,31 @@ export FAKE_CMAI_MODE=fail
 check "commit without a message stops when cmai fails" commit_fails
 check "hook reports that cmai failed" contains "${LOG}" "No commit message generated: cmai failed (exit 1)"
 check "hook shows the error of cmai" contains "${LOG}" "API request failed (HTTP 401): invalid key"
+
+# A hook that waits 1 second, then 2 seconds, before it runs cmai again after
+# a rate limit.
+rm -f "${REPO}/.git/hooks/prepare-commit-msg"
+sed -e 's/^BUSY_WAIT_SECONDS=2 /BUSY_WAIT_SECONDS=1 /' -e 's/^BUSY_RETRIES=3 /BUSY_RETRIES=2 /' \
+  "${TEMPLATE_HOOK}" > "${REPO}/.git/hooks/prepare-commit-msg"
+chmod +x "${REPO}/.git/hooks/prepare-commit-msg"
+export FAKE_CMAI_MODE=busy FAKE_CMAI_RUNS="${SANDBOX}/runs" FAKE_CMAI_BUSY_RUNS=2
+: > "${FAKE_CMAI_RUNS}"
+check "commit succeeds after a rate limit" commit
+check "hook runs cmai again after a rate limit" test "$(line_count "${FAKE_CMAI_RUNS}")" = 3
+check "hook reports the wait" contains "${LOG}" "API busy, trying again in 2s"
+check "commit has the message generated after the rate limit" test "$(git -C "${REPO}" log -1 --format=%s)" = "feat(test): generated message"
+
+make_repo "${REPO}"
+rm -f "${REPO}/.git/hooks/prepare-commit-msg"
+sed -e 's/^BUSY_WAIT_SECONDS=2 /BUSY_WAIT_SECONDS=1 /' -e 's/^BUSY_RETRIES=3 /BUSY_RETRIES=1 /' \
+  "${TEMPLATE_HOOK}" > "${REPO}/.git/hooks/prepare-commit-msg"
+chmod +x "${REPO}/.git/hooks/prepare-commit-msg"
+: > "${FAKE_CMAI_RUNS}"
+check "commit without a message stops when the rate limit stays" commit_fails
+check "hook gives up after the retries" test "$(line_count "${FAKE_CMAI_RUNS}")" = 2
+check "hook reports the retries" contains "${LOG}" "No commit message generated: cmai failed (exit 1), API still busy (retry 1/1)"
+check "hook shows the rate limit" contains "${LOG}" "HTTP 429"
+unset FAKE_CMAI_MODE FAKE_CMAI_RUNS FAKE_CMAI_BUSY_RUNS
 
 # A hook with short time limits: 1 second, then 2 seconds. The hook of the
 # repository is a link; remove it so that sed does not write into the hook.
